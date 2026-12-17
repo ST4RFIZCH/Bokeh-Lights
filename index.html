@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bokeh Lights</title>
+<meta name="description" content="Fullscreen animated bokeh lights with film grain. Soft, colourful lights fade and drift over a dark vignette; adjust density, size, speed, drift, grain and colour.">
+<style>
+/* VOICE: quiet, ambient, festive at night
+   IDEA: an out-of-focus photo of string lights, alive
+   PICTURE: the whole screen is the bokeh field
+   COLOUR and TYPE: maroon-black ground, warm and teal lights; Inter for the small panel
+   LAYOUT: edge-to-edge canvas, one small auto-hiding panel bottom right */
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:#120608;overflow:hidden}
+body{font:14px/1.4 Inter,system-ui,sans-serif;color:#f3e9ea}
+body.idle{cursor:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#panel{position:fixed;right:16px;bottom:16px;width:min(340px,calc(100vw - 32px));padding:16px;border-radius:14px;
+  background:rgba(20,8,11,.62);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.08);
+  transition:opacity .5s,transform .5s}
+body.idle #panel,body.hidden #panel{opacity:0;transform:translateY(8px);pointer-events:none}
+.row{display:grid;grid-template-columns:7.5em minmax(0,1fr) 2.6em;align-items:center;gap:8px;margin:6px 0}
+.row label{font-size:13px;opacity:.85}
+.row output{font-size:12px;text-align:right;opacity:.6;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:#ff9a5a;height:28px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+button{flex:1 1 auto;white-space:nowrap;padding:0 12px;min-height:40px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:inherit;font:inherit;cursor:pointer}
+button:hover{background:rgba(255,255,255,.12)}
+button:focus-visible,input:focus-visible{outline:2px solid #ffb27a;outline-offset:2px}
+.hint{margin:10px 0 0;font-size:12px;opacity:.5;text-align:center}
+.opt{display:grid;grid-template-columns:7.5em minmax(0,1fr);align-items:center;gap:8px;margin:4px 0 10px}
+.opt>span:first-child{font-size:13px;opacity:.85}
+.seg{display:flex;border:1px solid rgba(255,255,255,.14);border-radius:10px;overflow:hidden}
+.seg label{flex:1;position:relative;text-align:center;cursor:pointer}
+.seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.seg span{display:block;padding:8px 6px;font-size:13px;transition:background .2s}
+.seg input:checked+span{background:rgba(255,154,90,.28);color:#fff}
+.seg input:focus-visible+span{outline:2px solid #ffb27a;outline-offset:-2px}
+.chk{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;min-height:36px}
+.chk input{width:18px;height:18px;accent-color:#ff9a5a;margin:0}
+.col{display:flex;align-items:center;min-height:36px}
+.col input{width:44px;height:28px;padding:0;border:1px solid rgba(255,255,255,.2);border-radius:6px;background:none;cursor:pointer}
+.col input::-webkit-color-swatch-wrapper{padding:2px}.col input::-webkit-color-swatch{border:0;border-radius:4px}
+.col input::-moz-color-swatch{border:0;border-radius:4px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="panel" role="region" aria-label="Controls">
+  <div class="opt"><span id="l-mode">Lights</span>
+    <div class="seg" role="radiogroup" aria-labelledby="l-mode">
+      <label><input type="radio" name="mode" value="fade"><span>Fading</span></label>
+      <label><input type="radio" name="mode" value="pop"><span>Popping</span></label>
+    </div></div>
+  <div class="opt"><label for="sparkles" style="font-size:13px;opacity:.85;cursor:pointer">Sparkles</label><span class="chk"><input type="checkbox" id="sparkles"></span></div>
+  <div class="opt"><label for="vigcol" style="font-size:13px;opacity:.85;cursor:pointer">Vignette Color</label><span class="col"><input type="color" id="vigcol"></span></div>
+  <div id="sliders"></div>
+  <div class="btns">
+    <button id="fs" type="button">Fullscreen</button>
+    <button id="seed" type="button">New Lights</button>
+    <button id="reset" type="button">Default</button>
+  </div>
+  <p class="hint">F: Fullscreen · H: Show/Hide Controls · Space: Pause</p>
+</div>
+<script>
+{
+const cv=document.getElementById('c'), ctx=cv.getContext('2d');
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ---------- settings ----------
+const defs=[
+  ['density','Density',10,200,90],
+  ['size','Light Size',30,250,100],
+  ['speed','Twinkle Speed',0,300,100],
+  ['drift','Drift',0,300,60],
+  ['grain','Grain',0,100,30],
+  ['grainSize','Grain Size',1,4,2],
+];
+const S={};
+let saved={};try{saved=JSON.parse(localStorage.getItem('bokeh-settings')||'{}')}catch(e){}
+defs.forEach(([k,,,,d])=>S[k]=typeof saved[k]==='number'?saved[k]:d);
+if(reduced&&saved.speed==null){S.speed=35;S.drift=15}
+const DEF_MODE='fade', DEF_SPARK=true, DEF_VIG='#4a1016';
+S.mode=saved.mode==='pop'?'pop':DEF_MODE;
+S.sparkles=typeof saved.sparkles==='boolean'?saved.sparkles:DEF_SPARK;
+S.vig=/^#[0-9a-f]{6}$/i.test(saved.vig||'')?saved.vig:DEF_VIG;   // vignette edge colour
+const save=()=>{try{localStorage.setItem('bokeh-settings',JSON.stringify(S))}catch(e){}};
+const modeInputs=[...document.querySelectorAll('input[name=mode]')], sparkBox=document.getElementById('sparkles'), vigBox=document.getElementById('vigcol');
+const syncOpts=()=>{modeInputs.forEach(i=>i.checked=i.value===S.mode);sparkBox.checked=S.sparkles;vigBox.value=S.vig};
+syncOpts();
+modeInputs.forEach(i=>i.addEventListener('change',()=>{if(i.checked){S.mode=i.value;save()}}));
+sparkBox.addEventListener('change',()=>{S.sparkles=sparkBox.checked;save()});
+vigBox.addEventListener('input',()=>{S.vig=vigBox.value;save();drawBg()});
+const box=document.getElementById('sliders');
+box.innerHTML=defs.map(([k,l,mi,ma])=>`<div class="row"><label for="s-${k}">${l}</label><input id="s-${k}" type="range" min="${mi}" max="${ma}" step="1" value="${S[k]}"><output id="o-${k}">${S[k]}</output></div>`).join('');
+defs.forEach(([k])=>{
+  const inp=document.getElementById('s-'+k), out=document.getElementById('o-'+k);
+  inp.addEventListener('input',()=>{S[k]=+inp.value;out.textContent=inp.value;
+    save();
+    if(k==='density'||k==='size')build(true);});
+});
+
+// ---------- palette (taken from the doodle) ----------
+const PAL=[[255,150,60],[255,190,100],[255,70,80],[230,40,60],[60,205,175],[70,190,120],[140,215,255],[235,240,255],[255,110,150],[255,215,140]];
+const W8=[3,2,3,2,2,2,2,1,1,2];
+
+// sprite: a bokeh disc with a slightly brighter rim, in 3 softness levels
+const SPR=64;
+function sprite(rgb,soft){
+  const c=document.createElement('canvas');c.width=c.height=SPR*2;
+  const g=c.getContext('2d'), R=SPR, [r,gg,b]=rgb, col=a=>`rgba(${r},${gg},${b},${a})`;
+  const edge=[0.04,0.14,0.32][soft];
+  const gr=g.createRadialGradient(R,R,0,R,R,R);
+  gr.addColorStop(0,col(.6));
+  gr.addColorStop(Math.max(0,.72-edge),col(.68));
+  gr.addColorStop(Math.max(0,.9-edge),col(soft===2?.62:.95));
+  gr.addColorStop(1-edge*.5,col(soft===2?.3:.55));
+  gr.addColorStop(1,col(0));
+  g.fillStyle=gr;g.beginPath();g.arc(R,R,R,0,7);g.fill();
+  // faint warm core highlight
+  const h=g.createRadialGradient(R*.85,R*.8,0,R,R,R*.8);
+  h.addColorStop(0,'rgba(255,255,255,.10)');h.addColorStop(1,'rgba(255,255,255,0)');
+  g.fillStyle=h;g.fillRect(0,0,R*2,R*2);
+  return c;
+}
+const sprites=PAL.map(p=>[0,1,2].map(s=>sprite(p,s)));
+
+// small glow for sparkles
+const spark=(()=>{const c=document.createElement('canvas');c.width=c.height=48;const g=c.getContext('2d');
+  const gr=g.createRadialGradient(24,24,0,24,24,24);gr.addColorStop(0,'rgba(255,255,255,1)');gr.addColorStop(.15,'rgba(255,245,230,.6)');gr.addColorStop(1,'rgba(255,240,220,0)');
+  g.fillStyle=gr;g.fillRect(0,0,48,48);
+  g.strokeStyle='rgba(255,255,255,.35)';g.lineWidth=1;g.beginPath();g.moveTo(24,6);g.lineTo(24,42);g.moveTo(6,24);g.lineTo(42,24);g.stroke();return c})();
+
+// ---------- grain tiles ----------
+const GT=256, grainTiles=[];
+for(let n=0;n<6;n++){
+  const c=document.createElement('canvas');c.width=c.height=GT;const g=c.getContext('2d');
+  const id=g.createImageData(GT,GT),d=id.data;
+  for(let i=0;i<d.length;i+=4){const v=Math.random()*255|0;d[i]=d[i+1]=d[i+2]=v;d[i+3]=255}
+  g.putImageData(id,0,0);grainTiles.push(c);
+}
+
+// ---------- scene ----------
+let W=0,H=0,DPR=1,bg=null,lights=[],sparks=[];
+const rnd=(a,b)=>a+Math.random()*(b-a);
+function pickColor(){let t=Math.random()*W8.reduce((a,b)=>a+b),i=0;while((t-=W8[i])>0)i++;return i}
+function newLight(l){
+  const base=Math.min(W,H)/1000*S.size/100;
+  const depth=Math.random();                     // 0 far .. 1 near
+  l.r=(8+Math.pow(Math.random(),2.2)*70)*base*DPR*(0.6+depth*.8);
+  l.x=rnd(-.05,1.05)*W*DPR; l.y=rnd(-.05,1.05)*H*DPR;
+  l.c=pickColor(); l.soft=l.r>45*DPR*base?(Math.random()<.6?2:1):(Math.random()<.5?0:1);
+  l.a=rnd(.35,1)*(0.55+depth*.45);
+  l.w=rnd(.5,1.6); l.ph=rnd(0,Math.PI*2); l.sharp=rnd(1.2,3.5);
+  l.vx=rnd(-1,1)*(.3+depth); l.vy=rnd(-1,.4)*(.3+depth);
+  // life envelope: every light fades in, lives a while, fades out, then respawns elsewhere
+  l.age=0; l.fade=rnd(2.5,5); l.dur=rnd(14,40); l.die=false;
+  return l;
+}
+function build(instant){
+  const n=Math.round(W*H/1e6*S.density*.9)+10;
+  // old lights fade out smoothly from wherever they are, new ones fade in
+  const pop=S.mode==='pop'||instant===true;
+  if(pop)lights=[];
+  for(const l of lights){if(!l.die){const e=Math.min(1,l.age/l.fade,(l.dur-l.age)/l.fade);l.dur=l.age+l.fade*Math.max(0,e);l.die=true}}
+  const fresh=Array.from({length:n},()=>{const l=newLight({});if(pop)l.age=l.fade+Math.random()*(l.dur-2*l.fade);else if(!lights.length)l.age=Math.random()*l.dur;return l});
+  lights=lights.filter(l=>l.die).concat(fresh);
+  sparks=Array.from({length:Math.round(n*.25)},()=>({x:Math.random(),y:Math.random(),ph:rnd(0,7),w:rnd(.8,2.5),s:rnd(.5,1.2)}));
+}
+function resize(){
+  DPR=Math.min(devicePixelRatio||1,2); W=innerWidth; H=innerHeight;
+  cv.width=W*DPR|0; cv.height=H*DPR|0;
+  drawBg();
+  build();
+}
+function drawBg(){
+  bg=document.createElement('canvas');bg.width=cv.width;bg.height=cv.height;
+  const g=bg.getContext('2d'),cx=cv.width/2,cy=cv.height/2,R=Math.hypot(cx,cy);
+  const gr=g.createRadialGradient(cx,cy*.95,0,cx,cy,R);
+  // centre is a darkened version of the chosen colour, edges are the colour itself
+  const rgb=[1,3,5].map(i=>parseInt(S.vig.slice(i,i+2),16));
+  const v=k=>`rgb(${rgb.map(c=>Math.round(c*k)).join(',')})`;
+  gr.addColorStop(0,v(.16));gr.addColorStop(.45,v(.35));gr.addColorStop(.8,v(.78));gr.addColorStop(1,v(1));
+  g.fillStyle=gr;g.fillRect(0,0,bg.width,bg.height);
+  // a few broad warm/teal washes so the dark isn't flat
+  [[.12,.2,'rgba(255,90,60,.10)'],[.88,.75,'rgba(255,60,70,.10)'],[.8,.15,'rgba(60,180,160,.05)'],[.15,.85,'rgba(255,150,60,.07)']].forEach(([x,y,c])=>{
+    const w=g.createRadialGradient(x*bg.width,y*bg.height,0,x*bg.width,y*bg.height,R*.6);
+    w.addColorStop(0,c);w.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=w;g.fillRect(0,0,bg.width,bg.height);
+  });
+}
+addEventListener('resize',resize);resize();
+
+// ---------- loop ----------
+let t=0,last=performance.now(),paused=false,grainT=0,gi=0,gox=0,goy=0,master=0,sparkA=S.sparkles?1:0;
+const smooth=x=>x<=0?0:x>=1?1:x*x*(3-2*x);
+function frame(now){
+  const dt=Math.min(.05,(now-last)/1000);last=now;
+  if(!paused)t+=dt;
+  const sp=S.speed/100, dr=S.drift/100*DPR*6, life=paused?0:dt*(.3+.7*sp);
+  master=Math.min(1,master+dt/2.5);                 // gentle fade-in on page load
+  ctx.globalCompositeOperation='source-over';ctx.globalAlpha=1;
+  ctx.drawImage(bg,0,0);
+  ctx.globalCompositeOperation='lighter';
+  const Wd=cv.width,Hd=cv.height;
+  let dead=false; const pop=S.mode==='pop';
+  sparkA+=((S.sparkles?1:0)-sparkA)*Math.min(1,dt*3);
+  for(const l of lights){
+    if(!paused){l.x+=l.vx*dr*dt;l.y+=l.vy*dr*dt}
+    l.age+=life;
+    const m=l.r*1.1, off=l.x<-m||l.x>Wd+m||l.y<-m||l.y>Hd+m;
+    let env;
+    if(pop){
+      // popping: lights appear/disappear instantly (like version 1)
+      if(l.die){l.gone=true;dead=true;continue}
+      if(l.age>=l.dur-l.fade)l.age=l.fade;                 // stay mid-life so a switch to fading is seamless
+      if(off){newLight(l);l.age=l.fade;continue}
+      env=1;
+    }else{
+      if(l.age>=l.dur||off){if(l.die){l.gone=true;dead=true}else newLight(l);continue}
+      env=smooth(Math.min(1,l.age/l.fade,(l.dur-l.age)/l.fade));
+    }
+    const p=Math.sin(t*l.w*sp+l.ph)*.5+.5;
+    if(pop&&!paused&&p<.01&&Math.random()<.02){const ph=l.ph,w=l.w;newLight(l);l.ph=ph;l.w=w;l.age=l.fade}
+    const k=.12+.88*Math.pow(p,l.sharp);             // long dim, short glow = "blinking"
+    ctx.globalAlpha=l.a*k*env*master;
+    if(ctx.globalAlpha<.002)continue;
+    const d=l.r*2;ctx.drawImage(sprites[l.c][l.soft],l.x-l.r,l.y-l.r,d,d);
+  }
+  if(dead)lights=lights.filter(l=>!l.gone);
+  // tiny glints
+  if(sparkA>.003)for(const s of sparks){
+    const p=Math.pow(Math.sin(t*s.w*sp*1.6+s.ph)*.5+.5,8);
+    if(p<.02)continue;
+    ctx.globalAlpha=p*.9*master*sparkA;const z=18*s.s*DPR*(.6+p*.6);
+    ctx.drawImage(spark,s.x*Wd-z/2,s.y*Hd-z/2,z,z);
+  }
+  // film grain, refreshed ~24fps
+  if(S.grain>0){
+    grainT+=dt;if(grainT>1/24&&!paused){grainT=0;gi=(Math.random()*grainTiles.length)|0;gox=Math.random()*GT;goy=Math.random()*GT}
+    const gs=S.grainSize*DPR*.75;
+    ctx.save();
+    ctx.imageSmoothingEnabled=S.grainSize<2;
+    ctx.globalCompositeOperation='overlay';ctx.globalAlpha=S.grain/100*.55;
+    ctx.translate(-gox*gs,-goy*gs);ctx.scale(gs,gs);
+    ctx.fillStyle=ctx.createPattern(grainTiles[gi],'repeat');
+    ctx.fillRect(0,0,Wd/gs+GT,Hd/gs+GT);
+    ctx.restore();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------- controls ----------
+const fsBtn=document.getElementById('fs');
+function toggleFs(){
+  try{
+    if(!document.fullscreenElement)document.documentElement.requestFullscreen().catch(()=>{});
+    else document.exitFullscreen().catch(()=>{});
+  }catch(e){}
+}
+fsBtn.addEventListener('click',toggleFs);
+document.addEventListener('fullscreenchange',()=>{fsBtn.textContent=document.fullscreenElement?'Exit Fullscreen':'Fullscreen'});
+cv.addEventListener('dblclick',toggleFs);
+document.getElementById('seed').addEventListener('click',()=>build(true));   // always pops in instantly
+document.getElementById('reset').addEventListener('click',()=>{
+  defs.forEach(([k,,,,d])=>{S[k]=d;document.getElementById('s-'+k).value=d;document.getElementById('o-'+k).textContent=d});
+  S.mode=DEF_MODE;S.sparkles=DEF_SPARK;S.vig=DEF_VIG;syncOpts();drawBg();
+  try{localStorage.removeItem('bokeh-settings')}catch(e){}
+  build(true);
+});
+addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT'&&(e.target.type!=='range'||e.key!==' '))return;
+  if(e.key==='f'||e.key==='F')toggleFs();
+  else if(e.key==='h'||e.key==='H')document.body.classList.toggle('hidden');
+  else if(e.key===' '){paused=!paused;e.preventDefault()}
+  wake();
+});
+let idleT;
+function wake(){document.body.classList.remove('idle');clearTimeout(idleT);idleT=setTimeout(()=>{if(!document.getElementById('panel').matches(':hover'))document.body.classList.add('idle')},2500)}
+addEventListener('mousemove',wake);addEventListener('touchstart',wake,{passive:true});wake();
+}
+</script>
+</body>
+</html>
