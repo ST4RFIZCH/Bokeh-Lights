@@ -1,6 +1,6 @@
 # Bokeh Lights
 
-Fullscreen animated background: soft, colourful bokeh lights that slowly fade, blink and drift over a dark vignette, with animated film grain on top.
+animated wallpaper: colourful bokeh lights, gently fading and drifting over a soft vignette
 
 ![Bokeh Lights](preview.jpg)
 
@@ -18,7 +18,7 @@ The control panel hides by itself after a few seconds without mouse movement.
 
 ## Settings
 
-- **Lights:** Fading or Popping
+- **Lights:** fading or popping
 - **Sparkles:** small star glints on or off
 - **Vignette Color:** edge colour of the background
 - **Density, Light Size, Twinkle Speed, Drift, Grain, Grain Size**
